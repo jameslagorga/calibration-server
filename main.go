@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"cloud.google.com/go/pubsub"
@@ -17,8 +19,7 @@ import (
 )
 
 const (
-	mjpegServiceURL = "http://mjpeg:8080"
-	cameraCount     = 3
+	cameraCount = 3
 )
 
 // CalibrationServerState holds the configuration and state for the calibration server.
@@ -35,11 +36,15 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
+var mjpegServiceURL string
+
 func main() {
 	log.Println("Starting stateful calibration server")
 
 	projectID := getEnv("GCP_PROJECT_ID", "binocular-cv")
 	subscriptionID := getEnv("SUBSCRIPTION_ID", "calibration-server-subscription")
+
+	mjpegServiceURL = getEnv("MJPEG_SERVICE_URL", "http://mjpeg:80")
 
 	ctx := context.Background()
 	client, err := pubsub.NewClient(ctx, projectID)
@@ -93,13 +98,13 @@ func main() {
 func (s *CalibrationServerState) handleCalibrate(c *gin.Context) {
 	// Drain the channel to get all accumulated timestamps.
 	var timestamps []int64
-	for {
+	for len(s.timestampCh) > 0 {
 		select {
 		case timestamp := <-s.timestampCh:
 			timestamps = append(timestamps, timestamp)
 		default:
-			// Channel is empty, we're done collecting.
-			break
+			// This default case is to prevent blocking if the channel is emptied
+			// by another concurrent process after the loop condition check.
 		}
 	}
 
@@ -247,10 +252,47 @@ func runCalibration(inputDir string) error {
 	log.Printf("Running command: %s %s", calicoPath, args)
 
 	cmd := exec.Command(calicoPath, args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
 
-	if err := cmd.Run(); err != nil {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		log.Printf("Error creating stdout pipe for calico: %v", err)
+		return fmt.Errorf("could not get stdout pipe for calico: %w", err)
+	}
+
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		log.Printf("Error creating stderr pipe for calico: %v", err)
+		return fmt.Errorf("could not get stderr pipe for calico: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		log.Printf("Error starting calico command: %v", err)
+		return fmt.Errorf("calico execution failed to start: %w", err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			log.Printf("[calico-stdout] %s", scanner.Text())
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		scanner := bufio.NewScanner(stderr)
+		for scanner.Scan() {
+			log.Printf("[calico-stderr] %s", scanner.Text())
+		}
+	}()
+
+	err = cmd.Wait()
+	wg.Wait()
+
+	if err != nil {
 		return fmt.Errorf("calico execution failed: %w", err)
 	}
 
@@ -289,7 +331,7 @@ func populateInputDirectory(timestamps []int64, inputDir string) error {
 
 // fetchImage retrieves a single image from the mjpeg service.
 func fetchImage(cameraIndex int, timestamp int64) ([]byte, error) {
-	url := fmt.Sprintf("%s/image/live-stream-camera-%d/%d", mjpegServiceURL, cameraIndex, timestamp)
+	url := fmt.Sprintf("%s/image/camera_%d/%d", mjpegServiceURL, cameraIndex, timestamp)
 	resp, err := http.Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch image: %w", err)
