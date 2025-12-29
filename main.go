@@ -131,16 +131,15 @@ func (s *CalibrationServerState) handleStatus(c *gin.Context) {
 }
 
 // handleGetTimestamps returns a list of all timestamps in the channel.
-// Note: This is a temporary solution and may have race conditions.
 func (s *CalibrationServerState) handleGetTimestamps(c *gin.Context) {
 	var timestamps []int64
-	for {
+	for len(s.timestampCh) > 0 {
 		select {
 		case timestamp := <-s.timestampCh:
 			timestamps = append(timestamps, timestamp)
 		default:
-			// Channel is empty, we're done collecting.
-			break
+			// This default case is to prevent blocking if the channel is emptied
+			// by another concurrent process after the loop condition check.
 		}
 	}
 
