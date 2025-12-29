@@ -81,6 +81,7 @@ func main() {
 
 	router.POST("/calibrate", state.handleCalibrate)
 	router.GET("/status", state.handleStatus)
+	router.GET("/timestamps", state.handleGetTimestamps)
 
 	log.Println("Starting server on :8080...")
 	if err := router.Run(":8080"); err != nil {
@@ -126,6 +127,32 @@ func (s *CalibrationServerState) handleStatus(c *gin.Context) {
 	count := len(s.timestampCh)
 	c.JSON(http.StatusOK, gin.H{
 		"accumulated_timestamps": count,
+	})
+}
+
+// handleGetTimestamps returns a list of all timestamps in the channel.
+// Note: This is a temporary solution and may have race conditions.
+func (s *CalibrationServerState) handleGetTimestamps(c *gin.Context) {
+	var timestamps []int64
+	for {
+		select {
+		case timestamp := <-s.timestampCh:
+			timestamps = append(timestamps, timestamp)
+		default:
+			// Channel is empty, we're done collecting.
+			break
+		}
+	}
+
+	// Immediately repopulate the channel.
+	go func() {
+		for _, timestamp := range timestamps {
+			s.timestampCh <- timestamp
+		}
+	}()
+
+	c.JSON(http.StatusOK, gin.H{
+		"timestamps": timestamps,
 	})
 }
 
