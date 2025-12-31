@@ -246,7 +246,7 @@ func runCalibration(inputDir string) error {
 		fmt.Sprintf("--input=%s", inputDir),
 		fmt.Sprintf("--output=%s", outputDir),
 		fmt.Sprintf("--src-dir=%s", srcDir),
-		"--max-external=10",
+		"--max-external=25",
 	}
 
 	log.Printf("Running command: %s %s", calicoPath, args)
